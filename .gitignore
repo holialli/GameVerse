@@ -47,3 +47,7 @@ INTERVIEW_PREP.md
 
 # Test files
 server/test-*.js
+
+# generated reports and local tool settings
+coverage/
+.claude/

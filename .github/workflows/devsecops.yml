@@ -25,12 +25,12 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Source Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0 
 
       - name: Gitleaks Secret Detection
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           # Points at the repo config explicitly rather than relying on
@@ -50,7 +50,7 @@ jobs:
           npm test
 
       - name: Snyk Vulnerability Scan (Backend)
-        uses: snyk/actions/node@master
+        uses: snyk/actions/node@11b673cfb4b0dc0d860a1323caa199d54950dcce # master on 2026-12-16
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         with:
@@ -61,7 +61,7 @@ jobs:
         run: npm install
 
       - name: Snyk Vulnerability Scan (Frontend)
-        uses: snyk/actions/node@master
+        uses: snyk/actions/node@11b673cfb4b0dc0d860a1323caa199d54950dcce # master on 2026-12-16
         env:
           SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
         with:
@@ -73,10 +73,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout Source Code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Docker Hub Authentication
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -86,7 +86,7 @@ jobs:
         run: docker build -t ${{ secrets.DOCKERHUB_USERNAME }}/gameverse-backend:latest ./server
 
       - name: Trivy CVE Scan (Backend Image)
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: '${{ secrets.DOCKERHUB_USERNAME }}/gameverse-backend:latest'
           format: 'table'
@@ -95,7 +95,7 @@ jobs:
       # The scan above only reports. This step is the gate: it fails the job,
       # before the image is pushed, on any CRITICAL CVE that has a fix available.
       - name: Trivy Gate (Backend Image, fixable CRITICAL)
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: '${{ secrets.DOCKERHUB_USERNAME }}/gameverse-backend:latest'
           format: 'table'
@@ -111,7 +111,7 @@ jobs:
         run: docker build --build-arg REACT_APP_API_URL=${{ secrets.REACT_APP_API_URL }} -t ${{ secrets.DOCKERHUB_USERNAME }}/gameverse-frontend:latest .
 
       - name: Trivy CVE Scan (Frontend Image)
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: '${{ secrets.DOCKERHUB_USERNAME }}/gameverse-frontend:latest'
           format: 'table'
@@ -120,7 +120,7 @@ jobs:
       # The scan above only reports. This step is the gate: it fails the job,
       # before the image is pushed, on any CRITICAL CVE that has a fix available.
       - name: Trivy Gate (Frontend Image, fixable CRITICAL)
-        uses: aquasecurity/trivy-action@master
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
         with:
           image-ref: '${{ secrets.DOCKERHUB_USERNAME }}/gameverse-frontend:latest'
           format: 'table'
@@ -178,9 +178,21 @@ jobs:
           echo "✗ Timed out waiting for $GITHUB_SHA to go live"
           exit 1
 
+      # Holds the frontend behind the same gates. Needs the VERCEL_DEPLOY_HOOK_URL
+      # secret, and Vercel's own Git auto-deploy turned off for main.
+      - name: Trigger Vercel Frontend Deploy
+        env:
+          VERCEL_DEPLOY_HOOK_URL: ${{ secrets.VERCEL_DEPLOY_HOOK_URL }}
+        run: |
+          if [ -z "$VERCEL_DEPLOY_HOOK_URL" ]; then
+            echo "::notice::VERCEL_DEPLOY_HOOK_URL not set - Vercel deploys the frontend on its own, without waiting for these scans"
+            exit 0
+          fi
+          curl -fsS -X POST "$VERCEL_DEPLOY_HOOK_URL" -o /dev/null
+
       - name: ZAP Baseline Scan
         if: steps.trigger.outputs.deployed == 'true'
-        uses: zaproxy/action-baseline@v0.15.0
+        uses: zaproxy/action-baseline@de8ad967d3548d44ef623df22cf95c3b0baf8b25 # v0.15.0
         with:
             target: ${{ vars.PRODUCTION_SITE_URL || vars.PRODUCTION_API_URL }}
             # The default GITHUB_TOKEN can't create issues, and filing scan

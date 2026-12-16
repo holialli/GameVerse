@@ -12,6 +12,14 @@ GameVerse is a gaming platform built on the MERN stack and deployed through a De
 ### Major Updates
 This section must be updated whenever a major feature, security behavior, or platform workflow changes.
 
+#### 2026-12-16
+* **Password Reset:** The address must be a single string, the link is sent only to the stored address, and the response no longer reveals whether an account exists. Reset and forgot-password have their own rate limit.
+* **Profile Privacy:** Other users see a fixed public field list. Email, billing, moderation and token fields are limited to the owner and admins.
+* **Sessions:** Password reset and change revoke all refresh tokens. New `POST /api/auth/logout` revokes the current one.
+* **Input Sanitising:** NoSQL operator stripping now runs after the body parsers, so it covers request bodies.
+* **Community Chat:** The display name comes from the account, and each user is limited to 5 messages per 10 seconds.
+* **Pipeline:** Third-party actions are pinned to commit SHAs.
+
 #### 2026-09-17
 * **Hosting Migration (AWS → Render + Vercel):** The AWS free plan ended, so the API moved to a free Render web service (Docker, Singapore) and the frontend to Vercel. MongoDB Atlas and Upstash Redis are unchanged.
 * **Opt-in AWS Secrets:** The server loads AWS Secrets Manager only when `USE_AWS_SECRETS=true`. Otherwise it reads secrets from the host's environment variables.
@@ -42,10 +50,10 @@ The platform runs entirely on free-tier managed services.
 ### DevSecOps Pipeline
 The CI/CD workflow, powered by GitHub Actions, incorporates rigorous security gates to validate code and container integrity before deployment.
 
-* **Static Analysis (SAST):** Gitleaks integration to identify and block credential leakage within the repository history.
+* **Secret Scanning:** Gitleaks integration to identify and block credential leakage in pushed commits.
 * **Software Composition Analysis (SCA):** Snyk automated scanning to detect and remediate vulnerabilities in NPM dependencies (CVEs).
 * **Container Security:** Trivy scans performed on Docker images to identify OS-level vulnerabilities during the build phase.
-* **Automated Deployment:** Code reaches production only after passing every security and build stage. The workflow deploys the exact scanned commit to Render, confirms it is live through `/api/health`, then runs an OWASP ZAP baseline scan.
+* **Automated Deployment:** The API reaches production only after the secret, test, dependency and container stages pass. The workflow deploys the exact scanned commit to Render, confirms it is live through `/api/health`, then runs an OWASP ZAP baseline scan, which reports findings but does not block. Vercel deploys the frontend separately unless the `VERCEL_DEPLOY_HOOK_URL` secret is set and Vercel auto-deploy is off.
 
 ---
 
