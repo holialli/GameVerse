@@ -15,7 +15,7 @@
   },
   "scripts": {
     "start": "cross-env NODE_OPTIONS=--no-deprecation react-scripts start",
-    "build": "react-scripts build",
+    "build": "node scripts/build.js",
     "seo:validate": "node scripts/seo-validate.js",
     "build:verify": "npm run build && npm run seo:validate",
     "test:ci": "react-scripts test --watchAll=false --passWithNoTests",
