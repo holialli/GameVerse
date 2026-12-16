@@ -29,7 +29,6 @@ app.use(helmet({
     }
   }
 }));
-app.use(mongoSanitize());
 
 // CORS configuration
 const allowedOrigins = getAllowedOrigins();
@@ -82,6 +81,10 @@ app.use('/api/', limiter);
 // hash the exact bytes received, not a re-serialized version of req.body.
 app.use(express.json({ limit: '50mb', verify: (req, res, buf) => { req.rawBody = buf; } }));
 app.use(express.urlencoded({ limit: '50mb', extended: true }));
+
+// Strips $ and . keys. Must come after the body parsers, or req.body is still
+// undefined when it runs.
+app.use(mongoSanitize());
 
 // Static files
 app.use('/public', express.static('public'));

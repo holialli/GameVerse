@@ -20,12 +20,27 @@ const authLimiter = rateLimit({
   },
 });
 
+// Password reset sends email and accepts a secret token: keep guesses scarce.
+const passwordLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: Number(process.env.PASSWORD_RATE_LIMIT_MAX) || 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  handler: (req, res) => {
+    res.status(429).json({
+      status: 'error',
+      message: 'Too many attempts. Please try again later.',
+    });
+  },
+});
+
 // Public routes
 router.post('/register', authLimiter, validateRequest(registerSchema), authController.register);
 router.post('/login', authLimiter, validateRequest(loginSchema), authController.login);
 router.post('/refresh', authController.refreshToken);
-router.post('/forgot-password', authController.forgotPassword);
-router.post('/reset-password', authController.resetPassword);
+router.post('/logout', authController.logout);
+router.post('/forgot-password', passwordLimiter, authController.forgotPassword);
+router.post('/reset-password', passwordLimiter, authController.resetPassword);
 router.get('/discovery-oracle/public', authController.getDiscoveryOraclePublic);
 
 // Protected routes

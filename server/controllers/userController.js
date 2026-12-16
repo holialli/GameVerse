@@ -4,6 +4,14 @@ const User = require('../models/User');
 const UserGame = require('../models/UserGame');
 const Event = require('../models/Event');
 const notify = require('../utils/notify');
+const { isBasicStrongPassword } = require('../utils/passwordPolicy');
+const { toSafeUser, toPublicUser } = require('../utils/sanitizeUser');
+const {
+  generateTokens,
+  setTokenCookies,
+  storeRefreshToken,
+  revokeAllSessions,
+} = require('../utils/sessions');
 
 const notifyNewBadges = (userId, newBadges) => {
   newBadges.forEach((badge) => {
@@ -213,8 +221,11 @@ exports.getUserProfile = async (req, res) => {
 
     const totalPlaytimeMins = autoResult.playtimeMinutes;
 
+    // Only the owner and admins see the full record (email, billing, moderation).
+    const canSeeAll = user.id === req.user.id || req.user.role === 'admin';
+
     res.json({
-      ...user.toObject(),
+      ...(canSeeAll ? toSafeUser(user) : toPublicUser(user)),
       stats: {
         libraryCount: autoResult.trackedCount,
         watchlistCount: autoResult.watchlistCount,
@@ -353,7 +364,7 @@ exports.updateProfile = async (req, res) => {
     await user.save();
 
     const savedUser = await User.findById(idToUpdate).select('-password');
-    res.json({ message: 'Profile updated', user: savedUser });
+    res.json({ message: 'Profile updated', user: toSafeUser(savedUser) });
   } catch (error) {
     if (error?.code === 11000 && error?.keyPattern?.username) {
       return res.status(409).json({ message: 'Username is already taken' });
@@ -386,15 +397,28 @@ exports.changePassword = async (req, res) => {
     const idToUpdate = req.params.id === 'me' ? req.user.id : req.params.id;
 
     if (idToUpdate !== req.user.id) return res.status(403).json({ message: 'Not authorized' });
+    if (typeof oldPassword !== 'string' || typeof newPassword !== 'string') {
+      return res.status(400).json({ message: 'Old and new password are required' });
+    }
     if (newPassword !== confirmPassword) return res.status(400).json({ message: 'Passwords do not match' });
+    if (!isBasicStrongPassword(newPassword)) {
+      return res.status(400).json({ message: 'Password must be at least 8 characters and include a number and symbol' });
+    }
 
     const user = await User.findById(idToUpdate).select('+password');
     const isMatch = await user.matchPassword(oldPassword);
     if (!isMatch) return res.status(401).json({ message: 'Incorrect old password' });
 
+    // Sign out every other session, then give this one a fresh pair.
+    await revokeAllSessions(user._id);
     user.password = newPassword;
     await user.save();
-    res.json({ message: 'Password changed successfully' });
+
+    const { accessToken, refreshToken } = generateTokens(user._id, user.role);
+    await storeRefreshToken(user._id, refreshToken);
+    setTokenCookies(res, accessToken, refreshToken);
+
+    res.json({ message: 'Password changed successfully', accessToken, refreshToken });
   } catch (error) {
     res.status(500).json({ message: error.message });
   }

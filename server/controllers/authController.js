@@ -1,64 +1,22 @@
-const jwt = require('jsonwebtoken');
 const crypto = require('crypto');
 const User = require('../models/User');
 const { sendWelcomeEmail, sendPasswordResetEmail } = require('../services/emailService');
 const redis = require('../utils/redisClient');
 const notify = require('../utils/notify');
+const { isBasicStrongPassword } = require('../utils/passwordPolicy');
+const { toSafeUser } = require('../utils/sanitizeUser');
+const {
+  generateTokens,
+  setTokenCookies,
+  clearTokenCookies,
+  storeRefreshToken,
+  revokeSession,
+  revokeAllSessions,
+} = require('../utils/sessions');
 
-const isBasicStrongPassword = (value) => {
-  const pwd = String(value || '');
-  return pwd.length >= 8 && /\d/.test(pwd) && /[^A-Za-z0-9]/.test(pwd);
-};
-
-const resolveJwtSecret = () => {
-  return process.env.JWT_ACCESS_SECRET || process.env.JWT_SECRET || process.env.JWT_REFRESH_SECRET || null;
-};
-
-const generateTokens = (userId, role = 'user') => {
-  const jwtSecret = resolveJwtSecret();
-  if (!jwtSecret) {
-    throw new Error('JWT secret is required');
-  }
-
-  const accessToken = jwt.sign({ id: userId, role }, jwtSecret, {
-    expiresIn: process.env.JWT_ACCESS_EXPIRE || '15m',
-  });
-
-  const refreshToken = crypto.randomBytes(40).toString('hex');
-  return { accessToken, refreshToken };
-};
-
-// In production the frontend (Vercel) and API (Render) live on different
-// sites, so a Strict/Lax cookie is never sent on the API calls. SameSite=None
-// requires Secure. Browsers that block third-party cookies still drop these,
-// which is why refresh also accepts the token from the request body.
-const cookieOptions = (maxAge) => {
-  const isProduction = process.env.NODE_ENV === 'production';
-  return {
-    httpOnly: true,
-    secure: isProduction,
-    sameSite: isProduction ? 'None' : 'Lax',
-    maxAge,
-  };
-};
-
-const setTokenCookies = (res, accessToken, refreshToken) => {
-  res.cookie('accessToken', accessToken, cookieOptions(15 * 60 * 1000));
-  res.cookie('refreshToken', refreshToken, cookieOptions(7 * 24 * 60 * 60 * 1000));
-};
-
-// Reverse lookup: the opaque refresh token itself is the Redis key, mapping
-// to the userId it belongs to. This lets `refreshToken` resolve the user
-// from the cookie alone, without needing a (necessarily expired) access
-// token to populate req.user first.
 const storeRefreshTokenIfAvailable = async (userId, refreshToken) => {
-  if (!redis) {
-    return;
-  }
-
   try {
-    await redis.set(`refresh_token:${refreshToken}`, String(userId), 'EX', 7 * 24 * 60 * 60);
-    await redis.sadd(`user_refresh_tokens:${userId}`, refreshToken);
+    await storeRefreshToken(userId, refreshToken);
   } catch (err) {
     // Redis is optional for login/register. Do not block auth if cache is unavailable.
     console.error('[AUTH] Redis token store failed:', err.message);
@@ -265,7 +223,7 @@ exports.getDiscoveryOraclePublic = async (req, res) => {
 exports.getCurrentUser = async (req, res) => {
   try {
     const user = await User.findById(req.user.id);
-    res.json(user);
+    res.json(toSafeUser(user));
   } catch (error) {
     console.error('[AUTH] Get current user error:', error.message);
     const message = process.env.NODE_ENV === 'production'
@@ -275,14 +233,22 @@ exports.getCurrentUser = async (req, res) => {
   }
 };
 
+// Same answer whether or not the address has an account.
+const RESET_REQUESTED = { message: 'If that account exists, a reset link has been sent.' };
+
 // Forgot password
 exports.forgotPassword = async (req, res) => {
   try {
-    const { email } = req.body;
+    // Must be a single string. An array would match any account listed in it
+    // and be accepted by the mailer as several recipients.
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    if (!email) {
+      return res.status(400).json({ message: 'A valid email is required' });
+    }
 
     const user = await User.findOne({ email });
     if (!user) {
-      return res.status(404).json({ message: 'No user found with that email' });
+      return res.json(RESET_REQUESTED);
     }
 
     // Generate reset token
@@ -294,29 +260,16 @@ exports.forgotPassword = async (req, res) => {
     user.resetTokenExpiry = new Date(Date.now() + 24 * 60 * 60 * 1000);
     await user.save({ validateBeforeSave: false });
 
-    // Send password reset email - don't block if email fails
-    let emailSent = true;
-    try {
-      const mailInfo = await sendPasswordResetEmail(email, resetToken, user.name);
-      const payload = { message: 'Password reset link sent to your email' };
-      if (process.env.NODE_ENV !== 'production' && mailInfo?.previewUrl) {
-        payload.previewUrl = mailInfo.previewUrl;
-      }
-      return res.json(payload);
-    } catch (emailError) {
-      console.error('[AUTH] Password reset email failed, but token saved. User should retry or contact support.');
-      emailSent = false;
-      // Even if email fails, respond with generic message to avoid exposing implementation details
-      return res.status(500).json({ 
-        message: 'We encountered an issue sending the password reset email. Please try again later or contact support.' 
-      });
-    }
+    // Send to the stored address, never the submitted one. Not awaited, so that
+    // neither timing nor a mail failure reveals whether the account exists.
+    Promise.resolve(sendPasswordResetEmail(user.email, resetToken, user.name)).catch((err) => {
+      console.error('[AUTH] Password reset email failed:', err.message);
+    });
+
+    return res.json(RESET_REQUESTED);
   } catch (error) {
-    // Generic error message for other unexpected errors
-    const message = process.env.NODE_ENV === 'production' 
-      ? 'An unexpected error occurred. Please try again later.'
-      : error.message;
-    res.status(500).json({ message });
+    console.error('[AUTH] Forgot password error:', error.message);
+    return res.status(500).json({ message: 'An unexpected error occurred. Please try again later.' });
   }
 };
 
@@ -325,11 +278,11 @@ exports.resetPassword = async (req, res) => {
   try {
     const { token, newPassword, confirmPassword } = req.body;
 
-    if (!token) {
+    if (typeof token !== 'string' || !token) {
       return res.status(400).json({ message: 'Reset token is required' });
     }
 
-    if (newPassword !== confirmPassword) {
+    if (typeof newPassword !== 'string' || newPassword !== confirmPassword) {
       return res.status(400).json({ message: 'Passwords do not match' });
     }
 
@@ -350,6 +303,10 @@ exports.resetPassword = async (req, res) => {
       return res.status(400).json({ message: 'Invalid or expired reset token' });
     }
 
+    // End every existing session first: if that fails, the reset fails too and
+    // the link stays usable for a retry.
+    await revokeAllSessions(user._id);
+
     // Update password
     user.password = newPassword;
     user.resetToken = null;
@@ -363,5 +320,19 @@ exports.resetPassword = async (req, res) => {
       ? 'Password reset failed. Please try again later.'
       : error.message;
     res.status(500).json({ message });
+  }
+};
+
+// Logout: revoke the refresh token so it cannot be used again.
+exports.logout = async (req, res) => {
+  clearTokenCookies(res);
+  try {
+    const tokens = [req.cookies?.refreshToken, req.body?.refreshToken]
+      .filter((token) => typeof token === 'string' && token);
+    await Promise.all([...new Set(tokens)].map(revokeSession));
+    res.json({ message: 'Logged out' });
+  } catch (error) {
+    console.error('[AUTH] Logout error:', error.message);
+    res.status(503).json({ message: 'Could not end the session on the server' });
   }
 };

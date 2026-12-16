@@ -96,6 +96,18 @@ export const AuthProvider = ({ children }) => {
   };
 
   const logout = () => {
+    // Revoke the refresh token on the server; sign out locally either way.
+    const stored = localStorage.getItem('refreshToken');
+    if (stored) {
+      fetch(`${API_BASE_URL}/auth/logout`, {
+        method: 'POST',
+        credentials: 'include',
+        keepalive: true,
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ refreshToken: stored }),
+      }).catch(() => {});
+    }
+
     setUser(null);
     setAccessToken(null);
     setRefreshToken(null);

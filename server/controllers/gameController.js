@@ -436,7 +436,7 @@ exports.getAllGames = async (req, res) => {
     }
 
     let query = Game.find(filter)
-      .populate('createdBy', 'name email avatar')
+      .populate('createdBy', 'name avatar')
       .skip(skip)
       .limit(parseInt(limit));
 
@@ -464,7 +464,7 @@ exports.getAllGames = async (req, res) => {
 // Get single game
 exports.getGameById = async (req, res) => {
   try {
-    const game = await Game.findById(req.params.id).populate('createdBy', 'name email avatar');
+    const game = await Game.findById(req.params.id).populate('createdBy', 'name avatar');
 
     if (!game) {
       return res.status(404).json({ message: 'Game not found' });
@@ -498,7 +498,7 @@ exports.updateGame = async (req, res) => {
     game = await Game.findByIdAndUpdate(req.params.id, updates, {
       new: true,
       runValidators: true,
-    }).populate('createdBy', 'name email avatar');
+    }).populate('createdBy', 'name avatar');
 
     res.json({
       message: 'Game updated successfully',

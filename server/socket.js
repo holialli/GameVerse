@@ -9,6 +9,8 @@ const redisClient = require('./utils/redisClient');
 const jwt = require('jsonwebtoken');
 const { moderateMessageAsync, syncFilter } = require('./services/moderationService');
 const LobbyMessage = require('./models/LobbyMessage');
+const User = require('./models/User');
+const { createMessageLimiter } = require('./utils/messageLimiter');
 const { getAllowedOrigins } = require('./config/allowedOrigins');
 
 const resolveJwtSecret = () => {
@@ -24,6 +26,15 @@ if (redisClient) {
   pubClient.on('error', (err) => console.error('Redis pub client error:', err));
   subClient.on('error', (err) => console.error('Redis sub client error:', err));
 }
+
+const allowMessage = createMessageLimiter({ limit: 5, windowMs: 10 * 1000 });
+
+// The chat name comes from the account, never from what the browser sends.
+const resolveDisplayName = async (userId) => {
+  const account = await User.findById(userId).select('username name').lean();
+  return String(account?.username || account?.name || '')
+    .replace(/[^a-zA-Z0-9_\-\s]/g, '').trim().slice(0, 32) || 'User';
+};
 
 let io;
 
@@ -63,7 +74,14 @@ exports.initSocket = (server) => {
         socket.emit('history', recentMessages.reverse()); // Send chronologically
     } catch(err) { console.error('History load error', err); }
 
-    socket.on('sendMessage', async ({ content, username }) => {
+    let displayName = null;
+
+    socket.on('sendMessage', async (payload) => {
+      const content = payload?.content;
+      if (!allowMessage(socket.user.id)) {
+        return socket.emit('messageBlocked', { reason: 'You are sending messages too quickly.' });
+      }
+
       const cleanContent = String(content || '').trim().slice(0, 500);
       if (!cleanContent) {
         return socket.emit('messageBlocked', { reason: 'Message cannot be empty.' });
@@ -84,7 +102,14 @@ exports.initSocket = (server) => {
         }
       }
 
-      const safeUsername = String(username || '').replace(/[^a-zA-Z0-9_\-\s]/g, '').trim().slice(0, 32) || 'User';
+      if (!displayName) {
+        try {
+          displayName = await resolveDisplayName(socket.user.id);
+        } catch (err) {
+          console.error('Chat name lookup failed:', err.message);
+        }
+      }
+      const safeUsername = displayName || 'User';
 
       const msgObj = {
           content: cleanContent,
